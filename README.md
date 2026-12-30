@@ -1,6 +1,6 @@
 # TetraLatency
 
-Compare model API response times in a terminal or emit JSON for a script. Each row represents a provider and model pair. The dashboard keeps the last five successful timings and shows the latest failure separately.
+Compare model API latency in a terminal or export one round as JSON. Each row shows a provider and model, the median of its last five successful requests and the latest status.
 
 ## Run it
 
@@ -24,7 +24,7 @@ Use `python3` if that is your interpreter name. Set `TLATE_PYTHON` to an executa
 
 ## Measure a provider
 
-Running `tlate` alone opens the offline demo. It uses synthetic timings and reads no credentials. **Real requests require `--live` and may incur charges.** Use `--list` to query the model catalog first.
+`tlate` runs offline by default, with synthetic timings and no credentials. `--list` contacts the provider for its model catalog. **`--live` sends chat requests that may incur charges.**
 
 ```sh
 tlate --list --provider groq
@@ -32,15 +32,15 @@ tlate --live --provider groq --limit 1 --once
 tlate --live --model groq/MODEL_ID --model openrouter/ORG/MODEL_ID --json --no-cache
 ```
 
-Replace the model IDs with names available to your account. The first slash separates provider from model. Exact selections skip discovery, including price and modality filters. This also works with providers that do not expose a catalog for your key.
+Replace the model IDs with names available to your account. The first slash separates provider from model. Exact selections skip discovery, including price and modality filters. Use `--model` if your key lacks catalog access.
 
 | Option | Behavior |
 | --- | --- |
 | `--provider NAME` | Repeat to restrict discovery. The default uses all configured providers. |
 | `--model NAME/ID` | Select up to 100 explicit models with `--live`. |
-| `--limit N` | Probe at most N discovered models per provider, in alphabetical order. Defaults to 2. |
+| `--limit N` | Probe the first N models alphabetically per provider (1–100, default 2). `--list` ignores this limit. |
 | `--workers N` | Concurrent requests, 1 to 15. Defaults to 4. |
-| `--timeout SEC` | Socket timeout in seconds. Defaults to 12. |
+| `--timeout SEC` | Socket timeout in seconds, greater than 0 and at most 120. Defaults to 12. |
 | `--once` | One fresh round, including models on cooldown. Automatic with redirected output. |
 | `--json` | One round, with `mode`, `results` and provider-level `errors`. |
 | `--no-cache` | Skip disk history. Combine with `--once` to isolate one measurement. |
@@ -62,7 +62,7 @@ Export keys for the providers you use. Environment variables take precedence ove
 | Groq | `GROQ_API_KEY` |
 | Cohere | `COHERE_API_KEY` |
 
-Catalogs are best effort. Discovery uses the first result page and filters common non-chat models. OpenRouter discovery requires zero listed prompt and completion prices. Check billing and quotas with your provider.
+Discovery reads the first page of the catalog and filters out common non-chat models. OpenRouter discovery requires zero listed prompt and completion prices. Check billing and quotas with your provider.
 
 ## Dashboard
 
@@ -75,11 +75,18 @@ Catalogs are best effort. Discovery uses the first result page and filters commo
 | Enter, then Y | Confirm a config update in live mode |
 | Q / Esc | Exit when outside the filter |
 
-OpenCode updates target the existing `~/.config/opencode/opencode.json` (honors `XDG_CONFIG_HOME`). Only the default `model` changes. For Oh My OpenCode, explicitly pass `--config ~/.opencode/oh-my-opencode.json`. In that mode the confirmation applies to **all** agents and categories in that file. The file must be valid JSON. A timestamped backup is saved beside it before atomic replacement. Restore the backup to undo. Verify that your OpenCode installation supports the selected provider and ID.
+### Changing the selected model
+
+Confirm with **Enter**, then **Y**. Check that OpenCode supports the provider and model ID first.
+
+- By default, only `model` changes in `$XDG_CONFIG_HOME/opencode/opencode.json` (normally `~/.config/opencode/opencode.json`).
+- With `--config ~/.opencode/oh-my-opencode.json`, confirmation changes the model for **every agent and category** in that file.
+
+The file must already exist and contain valid JSON. To undo a change, restore the timestamped `.bak` file saved alongside it.
 
 ## What the numbers mean
 
-A probe sends “Hi” with an output budget of one token and measures elapsed time through the complete non-streaming response, including connection setup and JSON decoding. This measures end-to-end latency for that request. It cannot tell you time to first token or sustained throughput. Some models reject a one-token budget.
+A probe sends “Hi” with a one-token output limit. The timer includes connection setup, the full non-streaming response and JSON decoding. It cannot measure time to first token or sustained throughput. Some models reject the one-token limit.
 
 History lives in `~/.cache/tetralatency/history-v2.json` or under `XDG_CACHE_HOME`. Older unqualified model histories are ignored because two providers may serve the same ID. The interactive sampler waits an hour between attempts per model, or 24 hours for Google and Cohere. A failed attempt updates status without entering the median.
 
