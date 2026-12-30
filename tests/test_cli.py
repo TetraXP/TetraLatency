@@ -1,0 +1,154 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import tlate
+import tlate_providers as api
+import tlate_screen as screen
+
+
+class ClientTests(unittest.TestCase):
+    def test_all_protocols(self):
+        for provider in api.BASES:
+            def send(url, key, name, timeout, payload):
+                self.assertEqual((key, name, timeout), ("fixture", provider, 5))
+                self.assertNotIn("fixture", url)
+                if provider == "google":
+                    self.assertTrue(url.endswith("/models/test:generateContent"))
+                    self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 1)
+                    return {"candidates": [{"content": {}}]}
+                self.assertEqual(payload["model"], "test")
+                self.assertEqual(payload["max_tokens"], 1)
+                if provider == "cohere":
+                    self.assertTrue(url.endswith("/v2/chat"))
+                    return {"message": {"role": "assistant"}}
+                self.assertTrue(url.endswith("/chat/completions"))
+                return {"choices": [{"index": 0}]}
+            with self.subTest(provider=provider):
+                self.assertGreaterEqual(api.probe(provider, "test", "fixture", 5, send), 0)
+
+    def test_bad_response(self):
+        with self.assertRaises(api.ProviderError):
+            api.probe("groq", "test", "fixture", 5, lambda *a: {"choices": []})
+
+    def test_catalog_filters(self):
+        google = {"models": [
+            {"name": "models/test", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 123},
+            {"name": "models/no-chat"}]}
+        self.assertEqual(api.catalog("google", "k", 1, lambda *a: google), [("test", 123)])
+        router = {"data": [
+            {"id": "org/free:free", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "org/unknown"}, {"id": "org/paid", "pricing": {"prompt": "0", "completion": "1"}}]}
+        self.assertEqual(api.catalog("openrouter", "k", 1, lambda *a: router), [("org/free:free", 0)])
+        self.assertFalse(api.valid_id("host\nbad"))
+        self.assertFalse(api.valid_id("../bad"))
+
+    def test_malformed_catalog(self):
+        with self.assertRaises(api.ProviderError):
+            api.catalog("groq", "k", 1, lambda *a: {"data": "bad"})
+
+    def test_no_redirects(self):
+        self.assertIsNone(api.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com"))
+
+    def test_key_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode/auth.json"
+            path.parent.mkdir()
+            path.write_text('{"google":{"key":"saved"}, "cohere":{"key":"old"}}')
+            with patch.dict("os.environ", {"XDG_DATA_HOME": tmp, "COHERE_API_KEY": "new"}, clear=True):
+                self.assertEqual(api.api_keys(), {"google": "saved", "cohere": "new"})
+
+    def test_live_cli_with_injected_responses(self):
+        args = ["--live", "--no-cache", "--json", "--model", "groq/same", "--model", "cerebras/same"]
+        out = io.StringIO()
+        def respond(p, m, k, t):
+            if p == "groq":
+                raise api.ProviderError("HTTP 429")
+            return 512
+        with patch.object(tlate, "api_keys", return_value={"groq": "secret", "cerebras": "secret"}), \
+             patch.object(tlate, "probe", respond), redirect_stdout(out):
+            self.assertEqual(tlate.main(args), 1)
+        self.assertNotIn("secret", out.getvalue())
+        r = json.loads(out.getvalue())["results"]
+        self.assertEqual([(x["provider"], x["status"], x["median_ms"]) for x in r],
+                         [("cerebras", "ok", 512), ("groq", "HTTP 429", None)])
+
+    def test_demo_does_not_read_keys(self):
+        with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stdout(io.StringIO()):
+            self.assertEqual(tlate.main(["--demo", "--json"]), 0)
+
+
+class DashboardTests(unittest.TestCase):
+    def test_cache_identity_and_rolling_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cache.json"
+            a, b = tlate.Row("groq", "shared"), tlate.Row("cerebras", "shared")
+            for n in range(7):
+                a.record(n, "ok")
+            a.record(None, "timeout")
+            b.record(200, "ok")
+            tlate.save_cache([a], path)
+            tlate.save_cache([b], path)
+            a, b = tlate.Row("groq", "shared"), tlate.Row("cerebras", "shared")
+            tlate.restore([a, b], path)
+            self.assertEqual((a.samples, a.median, a.status), ([2, 3, 4, 5, 6], 4, "timeout"))
+            self.assertEqual(b.median, 200)
+
+    def test_cooldown_and_duplicate_suppression(self):
+        calls = []
+        def send(*args):
+            calls.append(1)
+            return 100
+        row = tlate.Row("groq", "model")
+        s = tlate.Sampler({"groq": "dummy"}, tlate.parse_args([]), send)
+        try:
+            s.submit(row)
+            s.submit(row, force=True)
+            s.collect(wait=True)
+            s.submit(row)
+            self.assertEqual(len(calls), 1)
+            s.submit(row, force=True)
+            s.collect(wait=True)
+            self.assertEqual(len(calls), 2)
+        finally:
+            s.close()
+
+    def test_config_backup_and_preservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.json"
+            original = b'{"theme":"test","provider":{"groq":{"other":3}}}'
+            path.write_bytes(original)
+            backup = tlate.set_model(tlate.Row("groq", "shared"), path)
+            self.assertEqual(backup.read_bytes(), original)
+            self.assertEqual(json.loads(path.read_bytes()), {**json.loads(original), "model": "groq/shared"})
+
+    def test_bad_config_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.json"
+            path.write_text("not json")
+            with self.assertRaises(ValueError):
+                tlate.set_model(tlate.Row("groq", "model"), path)
+            self.assertEqual(path.read_text(), "not json")
+
+    def test_agent_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "oh-my-opencode.json"
+            path.write_text('{"agents":{"dev":{"tools":true}},"categories":{"one":{}}}')
+            tlate.set_model(tlate.Row("google", "gemini"), path)
+            obj = json.loads(path.read_text())
+            self.assertTrue(obj["agents"]["dev"]["tools"])
+            self.assertEqual(obj["categories"]["one"]["model"], "google/gemini")
+
+    def test_terminal_viewports(self):
+        for width, height in [(36, 8), (55, 10), (110, 22)]:
+            view, _ = screen.render(tlate.demo_rows(), 0, width, height, "provider", "", "DEMO", "", {})
+            self.assertLessEqual(len(view), height)
+            self.assertTrue(view)
+
+
+if __name__ == "__main__":
+    unittest.main()
