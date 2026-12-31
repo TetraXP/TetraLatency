@@ -101,15 +101,14 @@ def catalog(provider, key, timeout, send=request):
         if not isinstance(row, dict):
             continue
         name = row.get("id") or row.get("name")
-        if not valid_id(name) or SKIP.search(name) or row.get("active") is False:
-            continue
         if provider == "google":
             methods = row.get("supportedGenerationMethods")
             if not isinstance(methods, list) or "generateContent" not in methods:
                 continue
-            name = name.removeprefix("models/")
-            if not valid_id(name):
-                continue
+            if isinstance(name, str):
+                name = name.removeprefix("models/")
+        if not valid_id(name) or SKIP.search(name) or row.get("active") is False:
+            continue
         if provider == "openrouter":
             prices = row.get("pricing")
             if not isinstance(prices, dict) or not all(str(prices.get(k)) in ("0", "0.0") for k in ("prompt", "completion")):

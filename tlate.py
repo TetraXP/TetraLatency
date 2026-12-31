@@ -16,6 +16,7 @@ from pathlib import Path
 from tlate_providers import BASES, ProviderError, api_keys, catalog, probe, valid_id
 
 VERSION = "1.1.0"
+HISTORY_SIZE = 5
 CACHE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "tetralatency/history-v2.json"
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode/opencode.json"
 DEMO = [
@@ -53,7 +54,7 @@ class Row:
         self.status = status
         self.last = time.time()
         if ms is not None:
-            self.samples = (self.samples + [ms])[-5:]
+            self.samples = (self.samples + [ms])[-HISTORY_SIZE:]
 
     def result(self):
         return dict(provider=self.provider, model=self.model, context=self.context or None,
@@ -103,7 +104,7 @@ def restore(rows, path):
         last = data.get("last_attempt")
         if (isinstance(values, list) and all(type(x) in (int, float) and 0 <= x <= 3600000 for x in values)
                 and type(last) in (float, int) and 0 < last <= time.time()):
-            row.samples = values[-5:]
+            row.samples = values[-HISTORY_SIZE:]
             row.last = last
             status = data.get("status", "pending")
             row.status = status if isinstance(status, str) and status.isprintable() and len(status) < 40 else "pending"
@@ -143,36 +144,41 @@ def set_model(row, path):
     return backup
 
 
+def model_spec(value):
+    provider, _, model = value.partition("/")
+    if provider not in BASES or not valid_id(model):
+        raise argparse.ArgumentTypeError("expected PROVIDER/ID with a supported provider and a valid model ID")
+    return provider, model
+
+
 def discover(args, keys):
-    rows, failures = {}, {}
+    rows, failures = [], {}
     if args.model:
-        for spec in args.model:
-            provider, _, name = spec.partition("/")
-            if provider not in BASES or not valid_id(name):
-                raise ValueError("use --model provider/model-id")
+        for provider, model in dict.fromkeys(args.model):
             if provider not in keys:
                 raise ValueError(f"no key for {provider}")
-            rows[spec] = Row(provider, name)
-    else:
-        providers = list(dict.fromkeys(args.provider or keys))
-        if not providers:
-            raise ValueError("no provider keys found. Try --demo or export a provider API key.")
-        with futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            pending = {p: pool.submit(catalog, p, keys[p], args.timeout) for p in providers if p in keys}
-            for p in providers:
-                if p not in keys:
-                    failures[p] = "missing key"
-                    continue
-                try:
-                    models = pending[p].result()
-                    if not models:
-                        failures[p] = "no matching models"
-                    for name, context in models[:None if args.list else args.limit]:
-                        row = Row(p, name, context)
-                        rows[row.name] = row
-                except ProviderError as exc:
-                    failures[p] = str(exc)
-    return list(rows.values()), failures
+            rows.append(Row(provider, model))
+        return rows, failures
+
+    providers = list(dict.fromkeys(args.provider or keys))
+    if not providers:
+        raise ValueError("no provider keys found. Try --demo or export a provider API key.")
+    limit = None if args.list else args.limit
+    with futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        pending = {p: pool.submit(catalog, p, keys[p], args.timeout) for p in providers if p in keys}
+        for provider in providers:
+            if provider not in pending:
+                failures[provider] = "missing key"
+                continue
+            try:
+                models = pending[provider].result()
+            except ProviderError as exc:
+                failures[provider] = str(exc)
+                continue
+            if not models:
+                failures[provider] = "no matching models"
+            rows.extend(Row(provider, name, context) for name, context in models[:limit])
+    return rows, failures
 
 
 class Sampler:
@@ -221,7 +227,8 @@ def parse_args(argv):
     mode.add_argument("--list", action="store_true", help="discover models without sending chat requests")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--provider", action="append", choices=sorted(BASES), help="repeat to select providers")
-    target.add_argument("--model", action="append", help="probe exact provider/model-id, repeatable")
+    target.add_argument("--model", action="append", type=model_spec, metavar="PROVIDER/ID",
+                        help="probe an exact model with --live, repeatable")
     parser.add_argument("--limit", type=int, default=2, help="maximum discovered models per provider (default 2)")
     parser.add_argument("--workers", type=int, default=4, help="concurrent requests, 1 to 15")
     parser.add_argument("--timeout", type=float, default=12, help="network timeout in seconds")
@@ -236,8 +243,10 @@ def parse_args(argv):
         parser.error("--limit must be between 1 and 100")
     if not 0 < args.timeout <= 120:
         parser.error("--timeout must be greater than 0 and at most 120 seconds")
-    if args.model and (not args.live or len(args.model) > 100):
-        parser.error("--model requires --live and supports at most 100 entries")
+    if args.model and not args.live:
+        parser.error("--model requires --live")
+    if args.model and len(args.model) > 100:
+        parser.error("--model accepts at most 100 entries")
     if args.provider and not (args.live or args.list):
         parser.error("--provider requires --live or --list")
     return args

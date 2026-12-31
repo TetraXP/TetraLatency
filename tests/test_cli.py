@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
@@ -40,6 +41,8 @@ class ClientTests(unittest.TestCase):
             {"name": "models/test", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 123},
             {"name": "models/malformed", "supportedGenerationMethods": True},
             {"name": "models/string", "supportedGenerationMethods": "generateContent"},
+            {"name": "models/", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models//bad", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/no-chat"}]}
         self.assertEqual(api.catalog("google", "k", 1, lambda *a: google), [("test", 123)])
         router = {"data": [
@@ -79,11 +82,32 @@ class ClientTests(unittest.TestCase):
         self.assertEqual([(x["provider"], x["status"], x["median_ms"]) for x in r],
                          [("cerebras", "ok", 512), ("groq", "HTTP 429", None)])
 
-    def test_abbreviated_live_flag_fails_before_reading_keys(self):
-        with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as exit_code:
-                tlate.main(["--liv"])
-            self.assertEqual(exit_code.exception.code, 2)
+    def test_invalid_arguments_fail_before_reading_keys(self):
+        for args in (["--liv"], ["--live", "--model", "groq/"], ["--live", "--model", "unknown/test"]):
+            with self.subTest(args=args), patch.object(tlate, "api_keys", side_effect=AssertionError):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code:
+                    tlate.main(args)
+                self.assertEqual(exit_code.exception.code, 2)
+
+    def test_repeated_exact_model_skips_catalog_and_probes_once(self):
+        args = ["--live", "--no-cache", "--json"] + ["--model", "openrouter/org/model:free"] * 2
+        with patch.object(tlate, "api_keys", return_value={"openrouter": "test"}), \
+             patch.object(tlate, "catalog", side_effect=AssertionError), \
+             patch.object(tlate, "probe", return_value=100) as probe, redirect_stdout(io.StringIO()):
+            self.assertEqual(tlate.main(args), 0)
+            probe.assert_called_once_with("openrouter", "org/model:free", "test", 12)
+
+    def test_list_keeps_all_models_when_another_provider_lacks_a_key(self):
+        args = ["--list", "--json", "--limit", "1", "--provider", "groq", "--provider", "google"]
+        output = io.StringIO()
+        with patch.object(tlate, "api_keys", return_value={"groq": "test"}), \
+             patch.object(tlate, "catalog", return_value=[("a", 10), ("b", 20)]), \
+             patch.object(tlate, "probe", side_effect=AssertionError) as probe, redirect_stdout(output):
+            self.assertEqual(tlate.main(args), 1)
+            probe.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["errors"], {"google": "missing key"})
+        self.assertEqual([row["model"] for row in result["results"]], ["a", "b"])
 
     def test_demo_does_not_read_keys(self):
         with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stdout(io.StringIO()):
@@ -159,6 +183,33 @@ class DashboardTests(unittest.TestCase):
             obj = json.loads(path.read_text())
             self.assertTrue(obj["agents"]["dev"]["tools"])
             self.assertEqual(obj["categories"]["one"]["model"], "google/gemini")
+
+    @unittest.skipIf(os.name == "nt", "POSIX terminal input")
+    def test_eof_stops_input_even_during_an_escape_sequence(self):
+        for data in ([b""], [b"\x1b", b""]):
+            with self.subTest(data=data), patch("select.select", return_value=([0], [], [])), \
+                 patch("os.read", side_effect=data), patch.object(screen.sys, "stdin", Mock()):
+                self.assertIsNone(screen.keypress())
+
+    @unittest.skipIf(os.name == "nt", "POSIX terminal modes")
+    def test_terminal_mode_restored_when_output_closes(self):
+        with patch("termios.tcgetattr", return_value=[]), patch("tty.setcbreak"), \
+             patch("termios.tcsetattr") as restore, patch.object(screen.sys, "stdin", Mock()), \
+             patch("builtins.print", side_effect=[None, BrokenPipeError()]):
+            with self.assertRaises(BrokenPipeError), screen.terminal():
+                pass
+            restore.assert_called_once()
+
+    def test_tab_sorts_by_model_name_independently_of_provider(self):
+        rows = [tlate.Row("groq", "a"), tlate.Row("cerebras", "z")]
+        with patch.object(screen, "terminal", nullcontext), redirect_stdout(io.StringIO()), \
+             patch.object(screen, "keypress", side_effect=["\t", "\t", "\t", None]), \
+             patch.object(screen.shutil, "get_terminal_size", return_value=(100, 22)), \
+             patch.object(screen, "render", wraps=screen.render) as render:
+            self.assertEqual(screen.dashboard(rows, None, None, tlate.sort_key, None, None, {}), 0)
+        orders = {call.args[4]: [r.model for r in call.args[0]] for call in render.call_args_list}
+        self.assertEqual(orders["name"], ["a", "z"])
+        self.assertEqual(orders["provider"], ["z", "a"])
 
     def run_dashboard(self, path, keys, size=(100, 22)):
         sampler = Mock(pending={})

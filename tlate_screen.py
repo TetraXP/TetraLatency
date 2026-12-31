@@ -38,11 +38,13 @@ def terminal():
         print("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h", end="", flush=True)
         yield
     finally:
-        print("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l" + RESET, end="", flush=True)
-        if os.name == "nt":
-            kernel.SetConsoleMode(handle, mode.value)
-        else:
-            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+        try:
+            print("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l" + RESET, end="", flush=True)
+        finally:
+            if os.name == "nt":
+                kernel.SetConsoleMode(handle, mode.value)
+            else:
+                termios.tcsetattr(fd, termios.TCSADRAIN, previous)
 
 
 def keypress():
@@ -60,12 +62,20 @@ def keypress():
     fd = sys.stdin.fileno()
     if not select.select([fd], [], [], 0.1)[0]:
         return ""
-    key = os.read(fd, 1).decode("ascii", "ignore")
-    if key != ESC:
-        return key
+    # A closed input remains readable. Only an empty byte string means EOF.
+    key = os.read(fd, 1)
+    if not key:
+        return None
+    if key != b"\x1b":
+        return key.decode("ascii", "ignore")
     seq = ""
-    while len(seq) < 25 and select.select([fd], [], [], 0.025)[0]:
-        seq += os.read(fd, 1).decode("ascii", "ignore")
+    for _ in range(25):
+        if not select.select([fd], [], [], 0.025)[0]:
+            break
+        byte = os.read(fd, 1)
+        if not byte:
+            return None
+        seq += byte.decode("ascii", "ignore")
         if seq.endswith(("A", "B", "~", "M", "m")):
             break
     if not seq:
@@ -134,7 +144,7 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
     selected, order, query = 0, 0, ""
     frozen = confirmation_size = None
     editing = False
-    sorts = [sort_key, lambda r: r.name, lambda r: (-r.context, r.name), lambda r: (r.provider, r.model)]
+    sorts = [sort_key, lambda r: (r.model, r.provider), lambda r: (-r.context, r.name), lambda r: r.name]
     with terminal():
         last_frame = None
         while True:
@@ -166,6 +176,8 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
                 print(frame, end="", flush=True)
                 last_frame = frame
             key = keypress()
+            if key is None:
+                return 0
             if not key:
                 continue
             if key == "\x03":
