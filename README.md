@@ -2,6 +2,8 @@
 
 Compare model API latency in a terminal or export one round as JSON. Each row shows a provider and model, the median of its last five successful requests and the latest status.
 
+![TetraLatency offline demo with six simulated models, five successful probes and one timeout](https://raw.githubusercontent.com/TetraXP/TetraLatency/main/assets/preview.png)
+
 ## Run it
 
 Python 3.10+ is the only runtime the dashboard needs. The optional `tlate` launcher uses Node.js 18+. No pip packages or curses bindings are required.
@@ -45,7 +47,7 @@ Replace the model IDs with names available to your account. The first slash sepa
 | `--json` | One round, with `mode`, `results` and provider-level `errors`. |
 | `--no-cache` | Skip disk history. Combine with `--once` to isolate one measurement. |
 
-Exit 0 means the round succeeded, 1 indicates a provider or probe failure, and 2 indicates invalid input or a local error. Rows with errors stay in the output. The simulated timeout in demo mode does not fail the command.
+In a single round, exit 0 means success, 1 means a provider or probe failed, and 2 means invalid input or a local error. Failed rows stay in the output. The simulated timeout in demo mode still exits 0. Quitting the interactive dashboard with Q or Esc returns 0 even if a probe failed.
 
 ## Credentials
 
