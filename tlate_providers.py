@@ -121,6 +121,22 @@ def catalog(provider, key, timeout, send=request):
     return sorted(models.items())
 
 
+def has_text(provider, item):
+    if not isinstance(item, dict) or item.get("error") is not None or item.get("finish_reason") == "error":
+        return False
+    if provider == "google":
+        message = item.get("content")
+        content = message.get("parts") if isinstance(message, dict) else None
+    else:
+        message = item if provider == "cohere" else item.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str):
+            return bool(content)
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"] for part in content
+    )
+
+
 def probe(provider, model, key, timeout, send=request):
     url = BASES[provider]
     if provider == "google":
@@ -137,6 +153,6 @@ def probe(provider, model, key, timeout, send=request):
     results = body.get(field)
     if provider == "cohere":
         results = [results]
-    if not isinstance(results, list) or not any(isinstance(item, dict) and item for item in results):
+    if not isinstance(results, list) or not any(has_text(provider, item) for item in results):
         raise ProviderError("no completion")
     return round(elapsed, 2)

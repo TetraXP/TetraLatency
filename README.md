@@ -88,7 +88,7 @@ The file must already exist and contain valid JSON. To undo a change, restore th
 
 ## What the numbers mean
 
-A probe sends “Hi” with a one-token output limit. The timer includes connection setup, the full non-streaming response and JSON decoding. It cannot measure time to first token or sustained throughput. Some models reject the one-token limit.
+A probe sends “Hi” with a one-token output limit. The timer includes connection setup, the full non-streaming response and JSON decoding. It cannot measure time to first token or sustained throughput. Only replies with nonempty text enter the median. Some models reject the one-token limit or use it for reasoning and return no text. The latter appear as `no completion`.
 
 History lives in `~/.cache/tetralatency/history-v2.json` or under `XDG_CACHE_HOME`. Older unqualified model histories are ignored because two providers may serve the same ID. The interactive sampler waits an hour between attempts per model, or 24 hours for Google and Cohere. A failed attempt updates status without entering the median.
 

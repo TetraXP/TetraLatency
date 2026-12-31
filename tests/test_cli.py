@@ -21,14 +21,14 @@ class ClientTests(unittest.TestCase):
                 if provider == "google":
                     self.assertTrue(url.endswith("/models/test:generateContent"))
                     self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 1)
-                    return {"candidates": [{"content": {}}]}
+                    return {"candidates": [{"content": {"parts": [{"text": "Hi"}]}}]}
                 self.assertEqual(payload["model"], "test")
                 self.assertEqual(payload["max_tokens"], 1)
                 if provider == "cohere":
                     self.assertTrue(url.endswith("/v2/chat"))
-                    return {"message": {"role": "assistant"}}
+                    return {"message": {"role": "assistant", "content": [{"type": "text", "text": "Hi"}]}}
                 self.assertTrue(url.endswith("/chat/completions"))
-                return {"choices": [{"index": 0}]}
+                return {"choices": [{"message": {"content": "Hi"}, "finish_reason": "length"}]}
             with self.subTest(provider=provider):
                 self.assertGreaterEqual(api.probe(provider, "test", "fixture", 5, send), 0)
 
@@ -36,11 +36,31 @@ class ClientTests(unittest.TestCase):
         for provider, body in [
             ("groq", {"choices": []}),
             ("groq", {"choices": "busy"}),
+            ("groq", {"choices": [{"index": 0}]}),
+            ("groq", {"choices": [{"message": {"content": ""}}]}),
+            ("openrouter", {"choices": [{"error": {"code": 503}, "finish_reason": "error"}]}),
+            ("openrouter", {"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}),
             ("google", {"candidates": [None]}),
+            ("google", {"candidates": [{"finishReason": "SAFETY"}]}),
+            ("google", {"candidates": [{"content": {"parts": [{}]}}]}),
+            ("google", {"candidates": [{"content": {"parts": "bad"}}]}),
+            ("cohere", {"message": {"role": "assistant", "content": []}}),
             ("cohere", {"message": "retry"}),
         ]:
             with self.subTest(provider=provider, body=body), self.assertRaisesRegex(api.ProviderError, "no completion"):
                 api.probe(provider, "test", "fixture", 5, Mock(return_value=body))
+
+    def test_failed_completion_keeps_previous_latency(self):
+        row = tlate.Row("openrouter", "test")
+        row.record(123, "ok")
+        send = Mock(return_value={"choices": [{"error": {"code": 503}}]})
+        sampler = tlate.Sampler({"openrouter": "k"}, tlate.parse_args([]), lambda *args: api.probe(*args, send))
+        try:
+            sampler.submit(row, force=True)
+            sampler.collect(wait=True)
+            self.assertEqual((row.status, row.samples, row.median), ("no completion", [123], 123))
+        finally:
+            sampler.close()
 
     def test_catalog_filters(self):
         google = {"models": [
@@ -119,9 +139,9 @@ class ClientTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(tlate, "api_keys", return_value={"groq": "test"}), \
              patch.object(tlate, "probe", return_value=37), patch.object(tlate, "restore"), \
-             patch.object(tlate, "save_cache", side_effect=PermissionError), redirect_stdout(output):
-            with self.assertRaises(PermissionError):
-                tlate.main(["--live", "--json", "--model", "groq/test"])
+             patch.object(tlate, "save_cache", side_effect=PermissionError), redirect_stdout(output), \
+             self.assertRaises(PermissionError):
+            tlate.main(["--live", "--json", "--model", "groq/test"])
         self.assertEqual(json.loads(output.getvalue())["results"][0]["median_ms"], 37)
 
     def test_demo_does_not_read_keys(self):
