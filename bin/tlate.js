@@ -3,33 +3,30 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../tlate.py', import.meta.url));
-const candidates = process.env.TLATE_PYTHON
-    ? [[process.env.TLATE_PYTHON]]
+const override = process.env.TLATE_PYTHON;
+const candidates = override
+    ? [[override]]
     : process.platform === 'win32'
         ? [['python'], ['py', '-3'], ['python3']]
         : [['python3'], ['python']];
 
-let launched = false;
-for (const [python, ...prefix] of candidates) {
-    const check = spawnSync(python, [...prefix, '-c', 'import sys; sys.exit(sys.version_info < (3, 10))'], {
-        stdio: 'ignore', timeout: 5000, windowsHide: true,
-    });
-    if (check.status !== 0) continue;
-    const result = spawnSync(python, [...prefix, script, ...process.argv.slice(2)], {
-        stdio: 'inherit', shell: false,
-    });
-    if (result.error) {
+function launch(args) {
+    for (const [python, ...prefix] of candidates) {
+        const check = spawnSync(python, [...prefix, '-c', 'import sys; sys.exit(sys.version_info < (3, 10))'], {
+            stdio: 'ignore', timeout: 5000, windowsHide: true,
+        });
+        if (check.status !== 0) continue;
+
+        const result = spawnSync(python, [...prefix, script, ...args], { stdio: 'inherit' });
+        if (!result.error) return result.status ?? (result.signal === 'SIGINT' ? 130 : 1);
         if (['ENOENT', 'EACCES'].includes(result.error.code)) continue;
         console.error('tlate: could not start Python:', result.error.code);
-        process.exitCode = 1;
-        launched = true;
-        break;
+        return 1;
     }
-    launched = true;
-    process.exitCode = result.status ?? (result.signal === 'SIGINT' ? 130 : 1);
-    break;
+    console.error(override
+        ? 'tlate: TLATE_PYTHON must point to a working Python 3.10+ executable.'
+        : 'tlate: install Python 3.10+ or set TLATE_PYTHON to its executable.');
+    return 1;
 }
-if (!launched) {
-    console.error('tlate: install Python 3.10+ or set TLATE_PYTHON to its executable.');
-    process.exitCode = 1;
-}
+
+process.exitCode = launch(process.argv.slice(2));

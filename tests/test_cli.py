@@ -14,7 +14,7 @@ import tlate_screen as screen
 class ClientTests(unittest.TestCase):
     def test_all_protocols(self):
         for provider in api.BASES:
-            def send(url, key, name, timeout, payload):
+            def send(url, key, name, timeout, payload, provider=provider):
                 self.assertEqual((key, name, timeout), ("fixture", provider, 5))
                 self.assertNotIn("fixture", url)
                 if provider == "google":
@@ -38,13 +38,15 @@ class ClientTests(unittest.TestCase):
     def test_catalog_filters(self):
         google = {"models": [
             {"name": "models/test", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 123},
+            {"name": "models/malformed", "supportedGenerationMethods": True},
+            {"name": "models/string", "supportedGenerationMethods": "generateContent"},
             {"name": "models/no-chat"}]}
         self.assertEqual(api.catalog("google", "k", 1, lambda *a: google), [("test", 123)])
         router = {"data": [
             {"id": "org/free:free", "pricing": {"prompt": "0", "completion": "0"}},
             {"id": "org/unknown"}, {"id": "org/paid", "pricing": {"prompt": "0", "completion": "1"}}]}
         self.assertEqual(api.catalog("openrouter", "k", 1, lambda *a: router), [("org/free:free", 0)])
-        self.assertFalse(api.valid_id("host\nbad"))
+        self.assertIs(api.valid_id("host\nbad"), False)
         self.assertFalse(api.valid_id("../bad"))
 
     def test_malformed_catalog(self):
@@ -116,6 +118,15 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
         finally:
             s.close()
+
+    def test_failed_replacement_preserves_original_and_removes_temp_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cache.json"
+            path.write_text("{}")
+            with patch("os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                tlate.write_json(path, {"new": 1})
+            self.assertEqual(path.read_text(), "{}")
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_config_backup_and_preservation(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,11 +1,10 @@
 """Provider catalogs and small, non-streaming chat requests."""
 
 import json
-from http.client import HTTPException
 import os
 import re
-import socket
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -21,8 +20,9 @@ BASES = {
     "groq": "https://api.groq.com/openai/v1",
     "cohere": "https://api.cohere.com",
 }
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MODEL_ID = re.compile(r"[\w][\w./:+@-]{0,239}", re.ASCII)
-SKIP = re.compile(r"(?:embed|rerank|moderation|whisper|imagegen|imagen-|audio|transcrib|tts-|veo-|guard-|speech)", re.I)
+SKIP = re.compile(r"(?:embed|rerank|moderation|whisper|imagegen|imagen-|audio|transcrib|tts-|veo-|guard-|speech)", re.IGNORECASE)
 
 
 class ProviderError(Exception):
@@ -47,8 +47,8 @@ def request(url, key, provider, timeout, payload=None):
     try:
         req = Request(url, data=data, headers=headers)
         with build_opener(NoRedirect).open(req, timeout=timeout) as response:
-            raw = response.read(16 * 1024 * 1024 + 1)
-        if len(raw) > 16 * 1024 * 1024:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
             raise ProviderError("response too large")
         body = json.loads(raw)
         if not isinstance(body, dict) or "error" in body:
@@ -57,7 +57,7 @@ def request(url, key, provider, timeout, payload=None):
     except HTTPError as exc:
         exc.close()
         raise ProviderError(f"HTTP {exc.code}") from None
-    except (TimeoutError, socket.timeout):
+    except TimeoutError:
         raise ProviderError("timeout") from None
     except URLError as exc:
         reason = "timeout" if isinstance(exc.reason, TimeoutError) else "network error"
@@ -87,7 +87,7 @@ def api_keys():
 
 
 def valid_id(name):
-    return isinstance(name, str) and MODEL_ID.fullmatch(name) and ".." not in name and "//" not in name
+    return isinstance(name, str) and MODEL_ID.fullmatch(name) is not None and ".." not in name and "//" not in name
 
 
 def catalog(provider, key, timeout, send=request):
@@ -104,7 +104,8 @@ def catalog(provider, key, timeout, send=request):
         if not valid_id(name) or SKIP.search(name) or row.get("active") is False:
             continue
         if provider == "google":
-            if "generateContent" not in (row.get("supportedGenerationMethods") or []):
+            methods = row.get("supportedGenerationMethods")
+            if not isinstance(methods, list) or "generateContent" not in methods:
                 continue
             name = name.removeprefix("models/")
             if not valid_id(name):

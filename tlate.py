@@ -2,16 +2,16 @@
 """TetraLatency command line and sampling loop."""
 
 import argparse
-import concurrent.futures as futures
 import json
 import math
 import os
-from pathlib import Path
 import statistics
 import sys
 import tempfile
 import time
+from concurrent import futures
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from tlate_providers import BASES, ProviderError, api_keys, catalog, probe, valid_id
 
@@ -69,18 +69,16 @@ def demo_rows():
 
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:
-        tmp = Path(f.name)
-        try:
-            json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-            f.close()
-            os.replace(tmp, path)
-        finally:
-            f.close()
-            tmp.unlink(missing_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    try:
+        with tmp:
+            json.dump(data, tmp, indent=2, ensure_ascii=False, allow_nan=False)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def read_cache(path):
@@ -227,8 +225,12 @@ def parse_args(argv):
     parser.add_argument("--no-cache", action="store_true", help="skip history reads and writes")
     parser.add_argument("--config", type=Path, default=CONFIG, help="existing OpenCode JSON file for confirmed changes")
     args = parser.parse_args(argv)
-    if not (1 <= args.workers <= 15 and 1 <= args.limit <= 100 and 0 < args.timeout <= 120):
-        parser.error("workers 1-15, limit 1-100, timeout (0,120]")
+    if not 1 <= args.workers <= 15:
+        parser.error("--workers must be between 1 and 15")
+    if not 1 <= args.limit <= 100:
+        parser.error("--limit must be between 1 and 100")
+    if not 0 < args.timeout <= 120:
+        parser.error("--timeout must be greater than 0 and at most 120 seconds")
     if args.model and (not args.live or len(args.model) > 100):
         parser.error("--model requires --live and supports at most 100 entries")
     if args.provider and not (args.live or args.list):

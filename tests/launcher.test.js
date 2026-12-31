@@ -15,9 +15,22 @@ test('launcher forwards options and returns machine-readable output', () => {
     assert.equal(results.at(-1).status, 'timeout');
 });
 
-test('invalid option preserves exit code', () => {
-    const result = run('--workers', '0');
-    assert.equal(result.status, 2, result.stderr);
+test('invalid numeric options identify the argument and preserve exit code 2', () => {
+    for (const [flag, value] of [['--workers', '0'], ['--limit', '101'], ['--timeout', 'nan']]) {
+        const result = run(flag, value);
+        assert.equal(result.status, 2, result.stderr);
+        assert.ok(result.stderr.includes(`error: ${flag} must be`), result.stderr);
+    }
+});
+
+test('an invalid interpreter override fails without falling back to PATH', () => {
+    const result = spawnSync(process.execPath, [bin, '--demo', '--json'], {
+        encoding: 'utf8',
+        env: { ...process.env, TLATE_PYTHON: fileURLToPath(new URL('./missing-python', import.meta.url)) },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /TLATE_PYTHON/);
+    assert.equal(result.stdout, '');
 });
 
 test('package and CLI version agree', async () => {
