@@ -134,6 +134,9 @@ def probe(provider, model, key, timeout, send=request):
     start = time.perf_counter()
     body = send(url, key, provider, timeout, payload)
     elapsed = (time.perf_counter() - start) * 1000
-    if not body.get(field):
+    results = body.get(field)
+    if provider == "cohere":
+        results = [results]
+    if not isinstance(results, list) or not any(isinstance(item, dict) and item for item in results):
         raise ProviderError("no completion")
     return round(elapsed, 2)

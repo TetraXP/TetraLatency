@@ -87,8 +87,13 @@ def write_json(path, data):
 
 
 def read_cache(path):
+    def finite_number(text):
+        value = float(text)
+        return value if math.isfinite(value) else None
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # A malformed sample in an unrelated row must not break the next strict JSON write.
+        data = json.loads(path.read_text(encoding="utf-8"), parse_float=finite_number, parse_constant=finite_number)
     except (ValueError, OSError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -116,11 +121,18 @@ def save_cache(rows, path):
     write_json(path, data)
 
 
+def config_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate key in config")
+    return fields
+
+
 def set_model(row, path):
     if path.is_symlink():
         raise ValueError("refusing to replace a symlink")
     original = path.read_bytes()
-    data = json.loads(original)
+    data = json.loads(original, object_pairs_hook=config_object)
     if not isinstance(data, dict):
         raise ValueError("expected a JSON object")
     name = row.config_id
@@ -128,7 +140,9 @@ def set_model(row, path):
         groups = [data.get(k, {}) for k in ("agents", "categories")]
         if not all(isinstance(g, dict) for g in groups):
             raise ValueError("invalid agent groups")
-        entries = [v for g in groups for v in g.values() if isinstance(v, dict)]
+        entries = [entry for group in groups for entry in group.values()]
+        if not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError("each agent and category must be a JSON object")
         if not entries:
             raise ValueError("no agents or categories configured")
         for entry in entries:
@@ -274,8 +288,6 @@ def main(argv=None):
             for row in rows:
                 sampler.submit(row, force=True)
             sampler.collect(wait=True)
-            if cache:
-                save_cache(rows, cache)
         if args.list:
             for row in rows:
                 row.status = "available"
@@ -289,6 +301,9 @@ def main(argv=None):
             for r in rows:
                 ms = f"{r.median:.1f} ms" if r.samples else "-"
                 print(f"{r.name:48} {ms:>12}  {r.status}")
+        # Keep completed measurements available even if saving local history fails.
+        if cache:
+            save_cache(rows, cache)
         return int(bool(failures) or not rows or (args.live and any(r.status != "ok" for r in rows)))
     finally:
         if sampler:

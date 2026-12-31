@@ -32,9 +32,15 @@ class ClientTests(unittest.TestCase):
             with self.subTest(provider=provider):
                 self.assertGreaterEqual(api.probe(provider, "test", "fixture", 5, send), 0)
 
-    def test_bad_response(self):
-        with self.assertRaises(api.ProviderError):
-            api.probe("groq", "test", "fixture", 5, lambda *a: {"choices": []})
+    def test_malformed_completions_do_not_count_as_samples(self):
+        for provider, body in [
+            ("groq", {"choices": []}),
+            ("groq", {"choices": "busy"}),
+            ("google", {"candidates": [None]}),
+            ("cohere", {"message": "retry"}),
+        ]:
+            with self.subTest(provider=provider, body=body), self.assertRaisesRegex(api.ProviderError, "no completion"):
+                api.probe(provider, "test", "fixture", 5, Mock(return_value=body))
 
     def test_catalog_filters(self):
         google = {"models": [
@@ -109,6 +115,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(result["errors"], {"google": "missing key"})
         self.assertEqual([row["model"] for row in result["results"]], ["a", "b"])
 
+    def test_history_write_failure_keeps_the_completed_json_report(self):
+        output = io.StringIO()
+        with patch.object(tlate, "api_keys", return_value={"groq": "test"}), \
+             patch.object(tlate, "probe", return_value=37), patch.object(tlate, "restore"), \
+             patch.object(tlate, "save_cache", side_effect=PermissionError), redirect_stdout(output):
+            with self.assertRaises(PermissionError):
+                tlate.main(["--live", "--json", "--model", "groq/test"])
+        self.assertEqual(json.loads(output.getvalue())["results"][0]["median_ms"], 37)
+
     def test_demo_does_not_read_keys(self):
         with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stdout(io.StringIO()):
             self.assertEqual(tlate.main(["--demo", "--json"]), 0)
@@ -129,6 +144,18 @@ class DashboardTests(unittest.TestCase):
             tlate.restore([a, b], path)
             self.assertEqual((a.samples, a.median, a.status), ([2, 3, 4, 5, 6], 4, "timeout"))
             self.assertEqual(b.median, 200)
+
+    def test_nonfinite_history_does_not_block_other_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cache.json"
+            path.write_text('{"groq/old":{"samples_ms":[NaN,1e400],"last_attempt":10},'
+                            '"groq/good":{"samples_ms":[42],"last_attempt":10}}')
+            new = tlate.Row("groq", "new")
+            new.record(83, "ok")
+            tlate.save_cache([new], path)
+            rows = [tlate.Row("groq", name) for name in ("old", "good", "new")]
+            tlate.restore(rows, path)
+            self.assertEqual([row.samples for row in rows], [[], [42], [83]])
 
     def test_cooldown_and_duplicate_suppression(self):
         calls = []
@@ -174,6 +201,19 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tlate.set_model(tlate.Row("groq", "model"), path)
             self.assertEqual(path.read_text(), "not json")
+
+    def test_ambiguous_agent_config_is_rejected_before_creating_a_backup(self):
+        for original in [
+            '{"agents":{"dev":{"tools":true},"dev":{"model":"other"}}}',
+            '{"agents":{"dev":{}},"categories":{"one":false}}',
+        ]:
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "oh-my-opencode.json"
+                path.write_text(original)
+                with self.assertRaises(ValueError):
+                    tlate.set_model(tlate.Row("groq", "test"), path)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_agent_config(self):
         with tempfile.TemporaryDirectory() as tmp:
