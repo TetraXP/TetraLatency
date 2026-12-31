@@ -42,6 +42,10 @@ class Row:
         return f"{self.provider}/{self.model}"
 
     @property
+    def config_id(self):
+        return f"mistral/{self.model}" if self.provider == "codestral" else self.name
+
+    @property
     def median(self):
         return round(statistics.median(self.samples), 2) if self.samples else None
 
@@ -118,7 +122,7 @@ def set_model(row, path):
     data = json.loads(original)
     if not isinstance(data, dict):
         raise ValueError("expected a JSON object")
-    name = "mistral/" + row.model if row.provider == "codestral" else row.name
+    name = row.config_id
     if path.stem == "oh-my-opencode":
         groups = [data.get(k, {}) for k in ("agents", "categories")]
         if not all(isinstance(g, dict) for g in groups):
@@ -208,7 +212,8 @@ def sort_key(row):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Compare model API response times. Offline demo by default.")
+    parser = argparse.ArgumentParser(description="Compare model API response times. Offline demo by default.",
+                                     allow_abbrev=False)
     parser.add_argument("--version", action="version", version="TetraLatency " + VERSION)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="synthetic results, no network or credentials")

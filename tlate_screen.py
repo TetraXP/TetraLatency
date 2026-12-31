@@ -75,10 +75,14 @@ def keypress():
     return {"[A": "UP", "[B": "DOWN", "[15~": "F5"}.get(seq, "")
 
 
+def fits(width, height):
+    return width >= 44 and height >= 9
+
+
 def render(rows, selected, width, height, sort, query, mode, message, pending):
+    if not fits(width, height):
+        return ["Resize to 44 x 9 or use --once"[:width - 1]], 0
     width -= 1
-    if width < 43 or height < 9:
-        return ["Resize to 44 x 9 or use --once"[:width]], 0
     visible = height - 7
     start = max(0, min(selected - visible // 2, len(rows) - visible))
     extra = width >= 76
@@ -128,7 +132,7 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
     if failures:
         message = ", ".join(f"{k}: {v}" for k, v in failures.items())
     selected, order, query = 0, 0, ""
-    frozen = None
+    frozen = confirmation_size = None
     editing = False
     sorts = [sort_key, lambda r: r.name, lambda r: (-r.context, r.name), lambda r: (r.provider, r.model)]
     with terminal():
@@ -141,13 +145,20 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
                     sampler.submit(item)
             shown = sorted((r for r in rows if query.lower() in r.name.lower()), key=sorts[order])
             selected = max(0, min(selected, len(shown) - 1))
-            width, height = shutil.get_terminal_size()
+            size = shutil.get_terminal_size()
+            width, height = size
+            if frozen and size != confirmation_size:
+                frozen = None
+                message = "Resized. Press Enter to confirm again."
             prompt = message
             if editing:
                 prompt = f"Filter: {query}_"
             if frozen:
                 target = "all agents and categories" if path.stem == "oh-my-opencode" else "OpenCode default"
-                prompt = f"Y/N set {target} to {frozen.name}?"
+                prompt = f"Y/N set {target} to {frozen.config_id}?"
+                if len(prompt) >= width:
+                    frozen = None
+                    prompt = message = "Widen the terminal to confirm this model."
             lines, start = render(shown, selected, width, height, SORTS[order], query, mode, prompt,
                                   sampler.pending if sampler else {})
             frame = "\x1b[H" + "\x1b[K\r\n".join(lines) + "\x1b[K\x1b[J"
@@ -159,8 +170,12 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
                 continue
             if key == "\x03":
                 return 130
+            if not fits(width, height):
+                if key in (ESC, "q", "Q"):
+                    return 0
+                continue
             if frozen:
-                if key.lower() == "y":
+                if key.lower() == "y" and shutil.get_terminal_size() == size:
                     try:
                         backup = apply(frozen, path)
                         message = f"Updated {path.name}. Backup: {backup.name}"
@@ -191,7 +206,7 @@ def dashboard(rows, sampler, path, sort_key, apply, persist, failures):
             elif key == "F5" and shown and sampler:
                 sampler.submit(shown[selected], force=True)
             elif key in ("\n", "\r") and shown and sampler:
-                frozen = shown[selected]
+                frozen, confirmation_size = shown[selected], size
             elif key.startswith("[<"):
                 _, x, y = map(int, key[2:-1].split(";"))
                 if y == 3:

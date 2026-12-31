@@ -2,9 +2,9 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tlate
 import tlate_providers as api
@@ -78,6 +78,12 @@ class ClientTests(unittest.TestCase):
         r = json.loads(out.getvalue())["results"]
         self.assertEqual([(x["provider"], x["status"], x["median_ms"]) for x in r],
                          [("cerebras", "ok", 512), ("groq", "HTTP 429", None)])
+
+    def test_abbreviated_live_flag_fails_before_reading_keys(self):
+        with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_code:
+                tlate.main(["--liv"])
+            self.assertEqual(exit_code.exception.code, 2)
 
     def test_demo_does_not_read_keys(self):
         with patch.object(tlate, "api_keys", side_effect=AssertionError), redirect_stdout(io.StringIO()):
@@ -153,6 +159,44 @@ class DashboardTests(unittest.TestCase):
             obj = json.loads(path.read_text())
             self.assertTrue(obj["agents"]["dev"]["tools"])
             self.assertEqual(obj["categories"]["one"]["model"], "google/gemini")
+
+    def run_dashboard(self, path, keys, size=(100, 22)):
+        sampler = Mock(pending={})
+        sampler.collect.return_value = False
+        output = io.StringIO()
+        row = tlate.Row("codestral", "test")
+        def keypress():
+            key = next(keys)
+            if isinstance(key, tuple):
+                terminal_size.return_value = key
+                return ""
+            return key
+        with patch.object(screen, "terminal", nullcontext), patch.object(screen, "keypress", keypress), \
+             patch.object(screen.shutil, "get_terminal_size", return_value=size) as terminal_size, redirect_stdout(output):
+            screen.dashboard([row], sampler, path, tlate.sort_key, tlate.set_model, None, {})
+        return output.getvalue()
+
+    def test_confirmation_names_the_model_written_to_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.json"
+            path.write_text("{}")
+            output = self.run_dashboard(path, iter(["\r", "y", "q"]))
+            self.assertIn("Y/N set OpenCode default to mistral/test?", output)
+            self.assertEqual(json.loads(path.read_text()), {"model": "mistral/test"})
+
+    def test_hidden_truncated_or_resized_confirmation_cannot_write(self):
+        for size, keys in [
+            ((36, 8), ["\r", "y"]),
+            ((44, 9), ["\r", "y"]),
+            ((100, 22), ["\r", "", (36, 8), (100, 22), "y"]),
+        ]:
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "oh-my-opencode.json"
+                original = '{"agents":{"dev":{}},"categories":{"one":{}}}'
+                path.write_text(original)
+                self.run_dashboard(path, iter([*keys, screen.ESC, "q"]), size)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_terminal_viewports(self):
         for width, height in [(36, 8), (55, 10), (110, 22)]:
